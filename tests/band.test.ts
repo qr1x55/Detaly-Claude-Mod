@@ -399,6 +399,21 @@ test("a finished row leaves 10 min of the person's time after they first saw it;
   expect(stored['seen:bg-w1']).toBeUndefined() // its mark goes with it
 })
 
+test('a finished row whose time is up stays gone while no watcher runs', async ($, on) => {
+  const job = (more: object) => ({ done: 9, total: 9, finished: true, started: T0 - 9000, updated: T0 - 5000, session: 's1', ...more })
+  const { clock, stored } = world(on, () => ({ 'old.json': job({}), 'new.json': job({}) }), () => '', () => ({}), { OS: 'Windows_NT' })
+  on('process.spawn', async function* () {
+    return { code: 0, signal: null }
+  })
+  stored.presence = { activeS: 5000, at: T0 - 3600, by: 's2', here: false } // the clock stands: its watcher left an hour ago
+  stored[`seen:old@${T0 - 9000}`] = { active: 4000, at: T0 - 4000 } // seen 1000 s of the person's time before
+  await $.session.start({ cwd: 'C:/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ key: 'old' })).toBeUndefined()
+  expect(await ui.find({ key: 'new' })).toBeDefined() // never seen: it waits
+})
+
 test('a name is one line; one too long for its column shows whole in a card while hovered', async ($, on) => {
   const long = 'Export all frames of the RE-style video to PNG for review, then pack them into an atlas'
   const { clock } = world(on, () => ({

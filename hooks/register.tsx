@@ -311,6 +311,7 @@ const PRESENCE_EVERY_S = 10
 const PRESENCE_STALE_S = 30
 const IDLE_S = 60
 let activeNow: number | undefined
+let clockS: number | undefined // the clock's last value, live or not: with no watcher it stands, it does not vanish
 let isHere = false // the person at Claude at the last sample
 let isWindows = false
 let watchFailed = false // no sample ever came: the wall clock serves
@@ -375,7 +376,7 @@ async function watch($: EngineInterface) {
 // stays: unseen, for good while a presence clock can run (one between watchers too), else by the wall clock
 const isKept = (now: number, endedAt: number, seen: number | undefined, ran: number) => {
   const keep = Math.min(KEEP_FINISHED_S, Math.max(15, ran))
-  if (isWindows && !watchFailed) return seen === undefined || activeNow === undefined || activeNow - seen <= keep
+  if (isWindows && !watchFailed) return seen === undefined || clockS === undefined || clockS - seen <= keep
   return now - endedAt <= keep
 }
 
@@ -568,6 +569,7 @@ async function tick($: EngineInterface, dir: string, root: string) {
   const now = (await $.clock.now()) / 1000
   // the presence clock, and a watcher of this chat's when none is live
   const pr = (await $.store.get('presence').catch(() => undefined)) as Presence | undefined
+  clockS = pr?.activeS
   activeNow = pr && now - pr.at < PRESENCE_STALE_S ? pr.activeS : undefined
   const wasHere = isHere
   isHere = activeNow !== undefined && pr?.here === true
