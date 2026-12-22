@@ -156,9 +156,9 @@ On the tab row, **ⓘ Info** (left of Minimize) shows the same figures and detai
   row, or after a day).
 - The session's state (Claude Code's own store for mods): the chat's background tasks, the open tab, minimized or
   not, and the token counts.
-- **One small PowerShell process** (Windows), started by one of the open chats: every 10 s it asks Windows how long
-  ago the keyboard or mouse was touched and which app's window is in front, for the presence clock. About 70 MB of
-  memory and 30 ms of CPU a minute (measured); it ends with that chat, and another open chat starts its own.
+- **One small PowerShell process** (Windows), only while a finished row waits to be seen or counts down: every 10 s it
+  asks Windows how long ago the keyboard or mouse was touched and which app's window is in front, for the presence
+  clock. One of the open chats runs it for all. About 70 MB of memory and 30 ms of CPU a minute (measured).
 
 ## Install
 

@@ -35,7 +35,8 @@ const KEEP_FINISHED_S = 600
 const KEEP_ENDED_S = 12 * 3600 // a finished file job's file is read this long at most, waiting for the person
 const SHOW_AFTER_S = 10 // a background task shows once it has run this long
 const KEEP_S = 3600 // an unfinished job's file not touched for this long is dropped (a crashed job)
-const OUTPUT_MAX = 1 << 20 // a task's output is parsed for progress while under this size
+const OUTPUT_TAIL = 64 << 10 // of a task's output, the last bytes are read: its last line has all the progress
+const IDLE_TICKS = 3 // with no row in any chat, one tick in this many runs
 
 // A tab of the band: this session's jobs, another session's (from what its own mod publishes), or file jobs of a
 // project with no session.
@@ -63,10 +64,7 @@ let folder = '' // this session's project folder
 const lastGood = new Map<string, { mtime: number; v: Job }>() // read again only when the file moved
 const seenAt = new Map<string, number>() // the presence clock when a finished row was first seen, by its `seen` key
 const marked = new Set<string>() // the rows this chat has marked seen
-// a task's output, read whole (no partial reads): its last line (all the progress lives in), its size then, when
-const lastLine = new Map<string, { size: number; at: number; line: string }>()
-const BIG_OUTPUT = 64 << 10 // a growing output past this is read again every BIG_EVERY_S at most
-const BIG_EVERY_S = 10
+const lastLine = new Map<string, { size: number; line: string }>() // a task's output: its last line, its size then
 const firstSeen = new Map<string, { t: number; done: number }>() // the rate is measured from here
 const isOver = (r: Row) => r.state === 'done' || r.state === 'fail' || r.state === 'stop'
 // Rows the person dismissed: "bg-<id>" for a background task, "<id>@<started>" for a file job (a new run of it shows
@@ -171,6 +169,15 @@ export const endsIn = (text: string) =>
 // Shells running that the mod does not follow (missed, or dismissed while running) are followed again, start unknown;
 // followed ones that ended are ended; one followed with its start unknown whose launch the conversation no longer
 // holds, nor its end, is ended too (nothing says it runs: a compaction took both).
+// A long conversation is megabytes to hand over, so after a turn only its new messages are read (`grown`: a loop's
+// length at its last request, and when last read), and what is not in them says nothing of a shell.
+const grown = new Map<string, { now: number; read: number }>() // by agent id, '' the main loop
+const newIn = (loop: string) => {
+  const g = grown.get(loop)
+  // more than the difference: a message may be several of the entries `last` counts (each of a response's results), and
+  // the last response came after that request was counted; a conversation that shrank was compacted: whole
+  return g && g.read > 0 && g.now >= g.read ? Math.min(4096, 3 * (g.now - g.read) + 20) : undefined
+}
 const textOf = (c: unknown): string =>
   typeof c === 'string'
     ? c
@@ -179,23 +186,29 @@ const textOf = (c: unknown): string =>
       : ''
 // A subagent's shells end in its own conversation (its notifications are delivered there), read by its id; one whose
 // conversation can no longer be read (the agent is gone) leaves its shells nothing to say they run: they end.
-// `isAsked` (⟳ Refresh): the session's other agents are read as well, and a running shell no conversation launched
-// ends too, so one followed before the mod knew whose it was cannot hang; not done unasked, since a compaction takes
-// the launch of a shell that still runs.
-async function reconcile($: EngineInterface, isAsked = false) {
-  const msgs = await $.session.messages({ as: 'api' }).catch(() => [])
-  if (!Array.isArray(msgs)) return
+// `isAsked` (⟳ Refresh): the session's other agents are read as well when a running shell is nobody's, and one no
+// conversation launched ends too, so one followed before the mod knew whose it was cannot hang; not done unasked,
+// since a compaction takes the launch of a shell that still runs. `isNew`: after a turn, the new messages alone.
+async function reconcile($: EngineInterface, isAsked = false, isNew = false) {
   const launches = new Map<string, { title: string; output?: string }>()
   const ends = new Map<string, string>()
-  scan(msgs, launches, ends)
   const goneAgents = new Set<string>()
-  const agents = new Set([...bg.values()].flatMap(t => (t.endedAt === undefined && t.agentId ? [t.agentId] : [])))
-  if (isAsked) for (const a of await $.agent.list().catch(() => [])) agents.add(a.id)
-  for (const agentId of agents) {
-    const its = await $.session.messages({ as: 'api', agentId }).catch(() => undefined)
-    if (Array.isArray(its)) scan(its, launches, ends)
-    else goneAgents.add(agentId)
+  let isPart = false
+  const readLoop = async (loop: string) => {
+    const last = isNew ? newIn(loop) : undefined
+    const g = grown.get(loop)
+    const its = await $.session.messages({ as: 'api', ...(loop ? { agentId: loop } : {}), ...(last ? { last } : {}) }).catch(() => undefined)
+    if (!Array.isArray(its)) return void (loop && goneAgents.add(loop))
+    if (g) g.read = g.now
+    if (last) isPart = true
+    scan(its, launches, ends)
+    return true
   }
+  if (!(await readLoop(''))) return
+  const running = [...bg].filter(([, t]) => t.endedAt === undefined)
+  const agents = new Set(running.flatMap(([, t]) => (t.agentId ? [t.agentId] : [])))
+  if (isAsked && running.some(([id, t]) => !t.agentId && !launches.has(id))) for (const a of await $.agent.list().catch(() => [])) agents.add(a.id)
+  for (const agentId of agents) await readLoop(agentId)
   const now = (await $.clock.now()) / 1000
   let isChanged = false
   for (const [id, l] of launches)
@@ -205,7 +218,7 @@ async function reconcile($: EngineInterface, isAsked = false) {
     }
   for (const [id, t] of bg) {
     if (t.endedAt !== undefined) continue
-    const isBlind = ((t.isLate || isAsked) && !launches.has(id)) || (t.agentId !== undefined && goneAgents.has(t.agentId))
+    const isBlind = (!isPart && (t.isLate || isAsked) && !launches.has(id)) || (t.agentId !== undefined && goneAgents.has(t.agentId))
     const status = ends.get(id) ?? (isBlind ? 'ended' : undefined)
     if (status) {
       Object.assign(t, { endedAt: now, status })
@@ -290,8 +303,9 @@ export const spentText = (s: Spent) => {
 
 // The presence clock: seconds the person has spent at Claude (its window in front, input within IDLE_S), summed by one
 // chat's watcher, a PowerShell child asking Windows every PRESENCE_EVERY_S, and kept in the store every chat shares
-// (`presence`), so all of them read one clock; a chat that finds it stale starts its own watcher. undefined (another
-// OS, no watcher yet): rows go by the wall clock.
+// (`presence`), so all of them read one clock; a chat that finds it stale starts its own watcher. It runs only while
+// some finished row waits on it (hasEnded), so mostly there is no child at all. undefined (another OS, no watcher
+// yet): rows go by the wall clock.
 type Presence = { activeS: number; at: number; by: string; here: boolean }
 const PRESENCE_EVERY_S = 10
 const PRESENCE_STALE_S = 30
@@ -321,6 +335,7 @@ const PRESENCE_PS =
 // 2026-10-30). So the child ends itself as well: its stop file, its chat gone, or 4 h old.
 const stopWatcher = ($: EngineInterface, pid: number | undefined) =>
   pid ? $.fs.write(`${progressDir}/presence-stop-${pid}`, '').catch(() => {}) : Promise.resolve()
+const hasEnded = () => groups.some(g => g.rows.some(r => r.seen))
 async function watch($: EngineInterface) {
   let samples = 0
   watching = true
@@ -343,7 +358,7 @@ async function watch($: EngineInterface) {
       samples += 1
       const now = (await $.clock.now()) / 1000
       const p = (await $.store.get('presence').catch(() => undefined)) as Presence | undefined
-      if (p && p.by !== selfId && now - p.at < PRESENCE_STALE_S) break
+      if ((p && p.by !== selfId && now - p.at < PRESENCE_STALE_S) || !hasEnded()) break
       const here = Number(m[1]) < IDLE_S && /^claude$/i.test(m[2] ?? '')
       const dt = p ? Math.max(0, Math.min(now - p.at, 2 * PRESENCE_EVERY_S)) : 0
       await $.store.set('presence', { activeS: (p?.activeS ?? 0) + (here ? dt : 0), at: now, by: selfId, here }).catch(() => {})
@@ -485,11 +500,14 @@ const miniAtom = atom({ plugin: 'detaly', key: 'mini' } as const, false)
 let page = 0 // the open page
 let pageOf = '' // the tab it belongs to
 
+const unfollowed = new Map<string, Bg>() // running shells the person dismissed: ⟳ Refresh follows them again
 // The ✖ on a row. This session's: a finished one leaves at once, a running one after "stop tracking? yes"; the job
 // goes on, the band stops following it. Another session's row is hidden here only.
 function dismiss($: EngineInterface, gid: string, id: string) {
   if (gid !== selfId) gone.add(`${gid}:${id}`)
   else if (id.startsWith('bg-')) {
+    const t = bg.get(id.slice(3))
+    if (t && t.endedAt === undefined) unfollowed.set(id.slice(3), t)
     bg.delete(id.slice(3))
     gone.add(id)
     void save($)
@@ -508,7 +526,11 @@ function ask($: EngineInterface, id: string | undefined) {
 // with no ':' ("bg-<id>", "<file id>@<started>"); another chat's rows hidden here are "<chat>:<row>".
 async function syncSelf($: EngineInterface) {
   for (const k of [...gone]) if (!k.includes(':')) gone.delete(k)
-  await reconcile($, true)
+  for (const [id, t] of unfollowed) bg.set(id, t)
+  unfollowed.clear()
+  // the conversation says whether the running ones ended; with none running there is nothing to ask it (each launch
+  // passes the mod, and a load reads it whole), and a long one costs a visible bump of CPU to read
+  if ([...bg.values()].some(t => t.endedAt === undefined)) await reconcile($, true)
   for (const t of bg.values()) if (t.endedAt === undefined) t.isCounted = undefined // its kind read again from its output
   await save($)
 }
@@ -550,15 +572,18 @@ async function tick($: EngineInterface, dir: string, root: string) {
   const wasHere = isHere
   isHere = activeNow !== undefined && pr?.here === true
   if (isHere && !wasHere) $.ui.invalidate('ui.render') // back at Claude: what the band shows now is seen
-  if (activeNow === undefined && isWindows && !demo && !watching && !(pr && now - pr.at < SPAWN_AFTER_S) && now - watchTried > 60) {
+  if (activeNow === undefined && isWindows && !demo && !watching && hasEnded() && !(pr && now - pr.at < SPAWN_AFTER_S) && now - watchTried > 60) {
     watchTried = now
     void watch($)
   }
   // file jobs (any session's or none)
   const files: { id: string; job: Job; row: Row }[] = []
   const listed = new Set<string>()
-  for (const f of (await $.fs.list(dir).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (f.kind !== 'file' || !f.name.endsWith('.json') || f.name === 'demo.json' || now - f.mtimeMs / 1000 > KEEP_ENDED_S) continue
+  const entries = await $.fs.list(dir).catch(() => [])
+  // a stop file its watcher did not live to take away (900 of them made every tick of every chat six times dearer)
+  for (const f of entries) if (f.name.startsWith('presence-stop-') && now - f.mtimeMs / 1000 > 60) await $.fs.remove(`${dir}/${f.name}`).catch(() => {})
+  for (const f of entries.filter(f => f.name.endsWith('.json')).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (f.kind !== 'file' || f.name === 'demo.json' || now - f.mtimeMs / 1000 > KEEP_ENDED_S) continue
     const id = f.name.slice(0, -5)
     listed.add(id)
     const job = await fresh<Job>($, lastGood, id, `${dir}/${f.name}`, f.mtimeMs)
@@ -580,15 +605,13 @@ async function tick($: EngineInterface, dir: string, root: string) {
   for (const [id, t] of bg) {
     let output: string | undefined
     if (t.endedAt === undefined && t.output) {
-      // read again only when it grew, and a big one every BIG_EVERY_S at most
+      // read again only when it grew
       const st = await $.fs.stat(t.output).catch(() => undefined)
-      const was = lastLine.get(id)
-      if (was && st && (st.size === was.size || (st.size > BIG_OUTPUT && now - was.at < BIG_EVERY_S))) output = was.line
-      else if (st && st.size > 0 && st.size < OUTPUT_MAX) {
-        const text = await $.fs.read(t.output).catch(() => undefined)
-        if (text !== undefined) lastLine.set(id, { size: st.size, at: now, line: lastLineOf(text) })
-        output = lastLine.get(id)?.line
+      if (st && st.size > 0 && st.size !== lastLine.get(id)?.size) {
+        const text = await $.fs.read(t.output, { offset: Math.max(0, st.size - OUTPUT_TAIL), length: OUTPUT_TAIL }).catch(() => undefined)
+        if (text !== undefined) lastLine.set(id, { size: st.size, line: lastLineOf(text) })
       }
+      output = lastLine.get(id)?.line
     }
     const wasCounted = t.isCounted
     if (t.endedAt !== undefined) await seenOf($, `bg-${id}`)
@@ -615,7 +638,7 @@ async function tick($: EngineInterface, dir: string, root: string) {
     published = text
     publishedAt = now
   }
-  const demoFile = (await $.fs.list(dir).catch(() => [])).find(f => f.name === 'demo.json')
+  const demoFile = entries.find(f => f.name === 'demo.json')
   demo = demoFile ? await fresh<Demo>($, lastDemo, 'demo', `${dir}/demo.json`, demoFile.mtimeMs) : undefined
   // another chat's ⟳ Refresh on this chat's tab: a request newer than the one last seen (the first read only notes it)
   const asked = Number((await $.store.get(`sync:${selfId}`).catch(() => 0)) ?? 0)
@@ -920,7 +943,11 @@ export const register: Register = on => {
       }
     }
     runNow = run
-    $.clock.every(TICK_MS, run)
+    let skipped = 0
+    $.clock.every(TICK_MS, () => {
+      const isIdle = !bg.size && !groups.some(g => g.rows.length)
+      return isIdle && ++skipped % IDLE_TICKS ? undefined : run()
+    })
     void run()
 
     return next(e)
@@ -1331,12 +1358,13 @@ export const register: Register = on => {
     isTurn = false
     turnOf = []
     // a notification delivered into the turn came glued to a tool's result: no prompt of its own
-    if ([...bg.values()].some(t => t.endedAt === undefined)) void reconcile($).then(() => runNow?.()) // a subagent's turn too
+    if ([...bg.values()].some(t => t.endedAt === undefined)) void reconcile($, false, true).then(() => runNow?.()) // a subagent's turn too
     return next(e)
   })
 
   // Every model response's tokens, summed for the session (subagents' too): the API's usage, as it reports it.
   on('turn.step', async function* ($, e, next) {
+    grown.set(e.agentId ?? '', { now: e.messageCount, read: grown.get(e.agentId ?? '')?.read ?? 0 })
     const before = (await $.session.usage().catch(() => undefined))?.cost?.usd
     const mine: string[] = []
     if (!e.agentId) launchedInStep = mine

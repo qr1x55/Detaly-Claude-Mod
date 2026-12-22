@@ -61,8 +61,9 @@ function world(
   // the transcript's rows, and the conversation in API form: what a test adds (`transcript`)
   const transcript: unknown[] = []
   const agentTalks: Record<string, unknown[]> = {} // a subagent's conversation; one not here is gone
+  const reads: { agentId?: string; last?: number }[] = [] // each API-form read of a conversation
   on('session.messages', ($, e) => ({
-    value: (e as { as?: string }).as === 'api'
+    value: (e as { as?: string }).as === 'api' && reads.push(e as { last?: number })
       ? (e as { agentId?: string }).agentId
         ? (agentTalks[(e as { agentId: string }).agentId] ?? { deny: 'no such agent' })
         : transcript
@@ -90,7 +91,7 @@ function world(
     written[e.path] = e.text
     return { value: undefined }
   })
-  return { clock, env, written, stored, transcript, agentTalks }
+  return { clock, env, written, stored, transcript, agentTalks, reads }
 }
 
 // A background task's notification, as the engine submits it
@@ -564,6 +565,37 @@ test("a subagent's shell ends by its conversation; one whose agent is gone ends 
   await clock.advance(2000)
   expect((await ui.find({ key: 'bg-s1' }))?.text).toContain('done in 0:30')
   expect((await ui.find({ key: 'bg-s2' }))?.text).toContain('ended after')
+})
+
+test('the conversation is read only for a running shell, and after a turn its new messages alone', async ($, on) => {
+  const { clock, transcript, reads } = world(on, () => ({}))
+  on('tool.call', () => ({ result: {} as never, text: 'Command running in background with ID: r1.' }))
+  on('turn.complete', () => ({ text: '' }) as never)
+  on('turn.step', async function* ($, e) {
+    yield { kind: 'text' as const, index: 0, text: '.' }
+    return { turnId: e.turnId, index: e.index, answer: '.', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  await $.session.start({ cwd: 'C:/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const turn = async (messageCount: number) => {
+    const step = $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount })
+    for await (const _ of step);
+    await $.turn.complete({ turnId: 't', answer: '', durationMs: 1, isAborted: false } as never)
+    await clock.settle()
+  }
+  expect(reads.splice(0)).toHaveLength(1) // the load
+  await ui.press({ key: 'refresh:s1' })
+  await turn(400)
+  expect(reads.splice(0)).toHaveLength(0) // nothing runs: nothing to ask it
+
+  await $.tool.call({ tool: 'Bash', command: 'sleep 99', description: 'Bake', run_in_background: true })
+  transcript.push(...launchRow('r1', 'Bake'))
+  await turn(410)
+  await turn(420)
+  expect(reads.splice(0).map(r => r.last)).toEqual([undefined, 3 * 10 + 20]) // whole once, then what is new
+  await ui.press({ key: 'refresh:s1' })
+  expect(reads.splice(0).map(r => r.last)).toEqual([undefined]) // asked: whole, no other agent
 })
 
 test("the chats' tabs shrink their names to share the row between All and ⓘ Info", async ($, on) => {
