@@ -27,18 +27,19 @@ As small or as busy as you like: minimized, this chat's jobs under the session's
 - **Any other job** that writes a small JSON file (protocol below), from Python, a log tail or anything else.
 - **Every other open chat's jobs**, in tabs (below).
 
-Running rows come first; finished ones stay as long as the task ran (15 s to 5 min), then leave.
+Running rows come first; finished ones wait until you have seen them, then leave (below).
 
 **No tokens.** The mod only draws and reads local files; nothing it does reaches the model.
 
-**Light.** Measured on Windows 11 (i5-14600KF), three open chats: each chat's tick (every 2 s) takes 2–3 ms (p95
-4.4 ms, ~40 ms once after a load), drawing the band 1.5 ms (p95 2.8 ms), and only the chat on screen draws. Seven
-animated rows on screen left the app's CPU where it was without them (35–36 % of one core, mostly the app itself);
-the three chats' engines together use ~5 % of one core.
+**Light.** Measured on Windows 11 (i5-14600KF, December 2026) with a training run in the band: an idle chat's whole
+Claude Code process, the mod in it, uses 0.5–0.8 % of one core (3 % in its busiest second). Only the chat on screen
+draws, and with no job in any chat the mod looks for new ones every 6 s instead of every 2.
 
 ### Row types
 
-**Counted.** `42%` or `12/100` in the task's last output line (tqdm and most CLIs), or a progress file: the numbers sit inside the bar and turn dark where the fill runs under them; time left at the average rate, and the local time it should end.
+A bar glides to its new share instead of jumping, and its colour flows into the new one when the job ends or stalls.
+
+**Counted.** `42%` or `12/100` in the task's last output line (tqdm and most CLIs), or a progress file: the numbers sit inside the bar and turn dark where the fill runs under them; time left at the average rate, and the local time it should end. The ring on the left fills with the bar.
 
 ![counted](docs/row-counted.png)
 
@@ -50,27 +51,30 @@ the three chats' engines together use ~5 % of one core.
 
 ![no estimate](docs/row-spinner.png)
 
-**Stalled.** A progress file not updated for 60 s turns yellow.
+**Stalled.** A progress file not updated for 60 s turns yellow, with a *!* in its ring.
 
 ![stalled](docs/row-stalled.png)
 
-**Done.** Green, full bar, how long it ran and the local time it ended (`done in 1:00:57 · 14:32`).
+**Done.** A green ✓ and a full green bar, how long it ran and the local time it ended (`done in 1:00:57 · 14:32`).
 
 ![done](docs/row-done.png)
 
-**Failed.** Red, with the time it ran and when it ended.
+**Failed.** A red ✖ and an empty bar rimmed in red, with the time it ran and when it ended.
 
 ![failed](docs/row-failed.png)
 
 **Stopped.** Grey ■ `stopped after 12:04 · 14:32`: a task Claude stopped (TaskStop), or a job whose log `progress_tail.ps1`
-sees no process writing any more. It leaves like a done row.
+sees no process writing any more. The bar keeps its share in grey where one is known (a progress file), else it is empty
+with a grey rim. It leaves like a done row.
+
+![stopped](docs/row-stopped.png)
 
 A done, failed or stopped row stays until you have seen it: drawn on the band's open page (this chat's, or another
 chat's All tab) while you are at Claude, its window in front and the keyboard or mouse touched in the last minute.
 From then it stays as long as the job ran, at least 15 s and at most 10 minutes of your time at Claude. A job that
 ends while you are away waits for you. (Windows; elsewhere the minutes are plain wall-clock time from the end.)
 
-The timer and spinner rows animate; the bars do not jitter: a timer's text changes once a minute.
+A timer's stripes and the no-estimate sweep keep moving; the text stays calm: a timer's changes once a minute.
 
 ## The band
 
@@ -135,9 +139,9 @@ On the tab row, **ⓘ Info** (left of Minimize) shows the same figures and detai
 
 - Claude Code **2.1.286 or newer** with mods (function hooks). In the desktop app: a *local* Code tab session (not
   WSL, not cloud); `/status` shows the version.
-- **Tested on Windows 11** only: the Claude desktop app's Code tab with its bundled Claude Code 2.1.295 to 2.1.354, at 100 %
-  zoom. The code is meant to be cross-platform (`USERPROFILE` or `HOME`) and has a terminal fallback for every
-  picture, but macOS, Linux and the terminal are untried; reports welcome. `bin/progress_tail.ps1` needs PowerShell
+- **Tested on Windows 11** only, at 100 % zoom: the Claude desktop app's Code tab. This version ran on its bundled
+  Claude Code 2.1.354, earlier ones on 2.1.295 and later. The code is meant to be cross-platform (`USERPROFILE` or
+  `HOME`) and has a terminal fallback for every picture, but macOS, Linux and the terminal are untried; reports welcome. `bin/progress_tail.ps1` needs PowerShell
   (`pwsh` on macOS / Linux).
 
 ## What it keeps, and where
@@ -149,8 +153,8 @@ On the tab row, **ⓘ Info** (left of Minimize) shows the same figures and detai
   chat's entry leaves when the chat ends, or after an hour of silence (whichever chat sees it first removes it), so
   nothing piles up.
 - `~/.claude/progress/<id>.json`: progress files that jobs outside Claude write (below). The helpers remove the ones
-  nobody has written for a week when they start; the mod itself cannot delete files. A `sessions/` folder there is
-  left from versions before 0.1.0: delete it.
+  nobody has written for a week when they start; the mod leaves them alone. A `sessions/` folder there is left from
+  versions before 0.1.0 (or from demo mode): delete it.
 - The same store also holds the **presence clock** (`presence`: how many seconds you have spent at Claude, never
   what you did) and, per finished row, where that clock stood when you first saw it (`seen:<row>`, removed with the
   row, or after a day).
@@ -233,8 +237,8 @@ entry quiet for a minute is a closed chat, and after an hour it is removed.
   was loaded at all show up at the chat's next turn end, with a count from then (`≥ 0:02`); a clock time in their
   description (`at ~18:10`) still gives the exact countdown.
 - Tokens are counted from the model's responses while the mod runs; nothing before it was loaded.
-- Every open chat reads `~/.claude/progress` every 2 s (files untouched for an hour are skipped), and a file again
-  only when it changed.
+- Every open chat reads `~/.claude/progress` every 2 s, every 6 s while no chat has a job (files untouched for
+  an hour are skipped), and a file again only when it changed.
 - The bars fill the band's width; on the desktop they are sized from cells measured at ~7.85 px (Windows 11, 100 %
   zoom), so at another zoom a bar may end a little short of or past its column. Whether a name is cut is a guess at
   its width there.
@@ -260,7 +264,8 @@ module: it takes the pointer); `tests/band.test.ts`; `bin/` the helpers.
 `{"scene": "all", "label": "my-game · train the T-800 walk cycle"}`: made-up figures and spend, and no real
 job at all: this chat under that label with the rows of `sessions/demo-self.json`, only made-up chats and job
 files (named `demo-*.json`), and `scene` picks the view: `all`, `self`, `mini`,
-`info` (pinned), `tools` (the open tab's), `name` (the first cut name's card), `spent` (the first row's card). Delete
+`info` (pinned), `tools` (the open tab's), `name` (the first cut name's card), `spent` (the first row's card). A new
+`scene` shows once a row changes too; the `sessions/demo-*.json` files count for a minute after they are written. Delete
 the file to leave demo mode.
 
 ## Issues and license

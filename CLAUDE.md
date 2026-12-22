@@ -47,7 +47,7 @@ Pick the first route that fits:
   left; green when done, red when it failed. Background commands of the chat show up by themselves; jobs started
   outside Claude show up when they write `~/.claude/progress/<id>.json` (`bin/progress.py`, or
   `bin/progress_tail.ps1` on any log, no change to the job). Tabs show every open chat's jobs (All, this chat,
-  the others; hover a tab for Sync / Clear / Close); **▾ Minimize** keeps this chat's rows under a line of the
+  the others; hover a tab for Refresh / Close); **▾ Minimize** keeps this chat's rows under a line of the
   session's figures (context, rate limits with rings, tokens, cost); `/detaly` opens the All tab.
 - **Cost:** no tokens; it only draws and reads local files.
 - **Optional, worth offering:** a line in their global `~/.claude/CLAUDE.md` such as "When starting a long
