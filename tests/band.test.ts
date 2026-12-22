@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { bgRowOf, chargesOf, endsIn, leftAt, spentText, untilOf } from '../hooks/register'
+import { bgRowOf, chargesOf, endsIn, leftAt, moveOf, spentText, svgCounted, untilOf } from '../hooks/register'
 
 // local "HH:MM" of unix second t, as the band writes it
 const hm = (t: number) => new Date(t * 1000).toTimeString().slice(0, 5)
@@ -140,7 +140,7 @@ test('own session and own project only; bar, percent, counts, ETA; stalled; stop
     expect((await ui.find({ key: 'train5' }))?.text).toContain(`17 min left · ${hm(T0 + 1020)}`)
     expect((await ui.find({ key: 'dl' }))?.text).toContain('stalled 2 min')
     expect((await ui.find({ key: 'manual' }))?.text).toContain('2 min left')
-    expect(await ui.findAll({ type: 'Svg' })).toHaveLength(surface === 'desktop' ? 4 : 0) // a bar each, its numbers inside
+    expect(await ui.findAll({ type: 'Svg' })).toHaveLength(surface === 'desktop' ? 8 : 0) // an icon and a bar each, its numbers inside
     await ui.unmount()
   }
 })
@@ -178,7 +178,7 @@ test('background shells: timer against the described estimate, progress from out
 
   output = 'loading\n 42%|████▏     | 42/100 [00:10<00:14,  4.1it/s]'
   await clock.advance(2000)
-  expect(await alts()).toEqual(['42 %  42 / 100', 'running', 'waiting', '25 %', '25 % of the wait']) // counted: the dot, its numbers in the bar
+  expect(await alts()).toEqual(['running', '42 %  42 / 100', 'running', 'waiting', '25 %', '25 % of the wait']) // counted: the dot, its numbers in the bar
   expect(await eval5()).toContain('~7 min left') // 302 s for 42 %: 417 s for the 58 % left
   expect(await eval5()).not.toContain('~42')
 
@@ -220,8 +220,19 @@ test('ETA from the rate when the job gives none; without jobs the tab row alone'
   await clock.advance(10_000)
   done = 20 // at T0+20 s: 10 it in 18 s, 80 left -> 144 s
   await clock.advance(10_000)
-  expect((await ui.find({ type: 'Svg' }))?.props.alt).toBe('20 %  20 / 100 it')
+  expect((await ui.findAll({ type: 'Svg' })).map(svg => svg.props.alt)).toEqual(['running', '20 %  20 / 100 it'])
   expect((await ui.find({ key: 'job' }))?.text).toContain('2 min left')
+})
+
+test('a bar glides to its new share and colour once, and picks up where it was when drawn again', () => {
+  const draw = (f: number, state: 'run' | 'done', now: number) => svgCounted(400, 20, moveOf('k', f, state, now), '', '', now)
+  expect(draw(0.2, 'run', 100)).not.toContain('<animate') // first sight: it stands
+  expect(draw(0.4, 'run', 102)).toContain('begin="0.00s"')
+  expect(draw(0.4, 'run', 102.5)).toContain('begin="-0.50s"') // the same move, half way
+  expect(draw(0.4, 'run', 103)).not.toContain('<animate') // arrived
+  const end = draw(1, 'done', 104)
+  expect(end).toContain('values="#E0866A;#5DC776"') // orange flows into green as it fills
+  expect(moveOf('k', 1, 'done', 104.1)).toMatchObject({ from: 0.4, to: 1, was: 'run' })
 })
 
 test("a notification's status ends every task it names, the engine's note after a restart included", () => {

@@ -836,57 +836,119 @@ const bar = (w: number, h: number, body: string) =>
 const pill = (w: number, h: number, fill = TRACK, more = '') => `<rect width="${w}" height="${h}" rx="${h / 2}" fill="${fill}"${more}/>`
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
-// A counted bar with its numbers inside, centred: light on the track, black where the fill runs under them. Segoe UI
-// (the image sees system fonts only; the variable face drops the weight there), bold, tabular figures so the numbers
-// do not jitter as they count. The baseline is set by hand: dominant-baseline is drawn low in an image.
-const svgCounted = (w: number, h: number, f: number, state: State, pct: string, counts: string) => {
-  const fw = f > 0 ? Math.max(h, Math.round(f * w)) : 0
-  const text = (color: string, soft: number) =>
-    barText(w, h, color, `<tspan font-weight="700">${esc(pct)}</tspan>` + (counts ? `<tspan dx="10" font-weight="600" fill-opacity="${soft}">${esc(counts)}</tspan>` : ''))
-  return bar(w, h, pill(w, h) + pill(fw, h, HEX[state]) + split(w, h, fw, text('#ececec', 0.65), text('#141414', 0.9)))
+// The bars' volume: a fill lighter at its top, a hairline of light under its upper edge, a faint light at its head, on
+// a track darker at its top. Each state [top, bottom] about its HEX, light enough for the dark numbers on it.
+const FILL = { run: ['#E0866A', '#D26F4E'], stale: ['#ECB24C', '#D3942A'], done: ['#5DC776', '#45AB5B'], fail: ['#EA6A62', '#D9473F'], stop: ['#A8A8A8', '#8D8D8D'] } as const
+const TRACK_FILL = ['#444444', '#515151'] as const
+
+// A bar's change under way: its fill going from one share to another, and from one state's colour to another's, since
+// `at` (unix s). A row's first sight, and one that has arrived, stand still.
+type Move = { from: number; to: number; was: State; state: State; at: number }
+const MOVE_S = 0.9
+const moves = new Map<string, Move>() // by row key
+const ease = (p: number) => 1 - (1 - Math.min(1, Math.max(0, p))) ** 3
+// the row's move now that it stands at f in `state`: a new one from where the bar is seen when either changed
+export function moveOf(key: string, f: number, state: State, now: number): Move {
+  const m = moves.get(key)
+  if (m && m.to === f && m.state === state) return m
+  const seen = m ? m.from + (m.to - m.from) * ease((now - m.at) / MOVE_S) : f
+  const next = { from: seen, to: f, was: m?.state ?? state, state, at: m ? now : -Infinity }
+  if (moves.size > 200) moves.clear() // rows long gone: at worst a bar jumps once
+  moves.set(key, next)
+  return next
 }
-// text centred in a bar
+const isMoving = (m: Move, now: number) => now - m.at < MOVE_S
+// one attribute from its old value to its new, run once from the move's start and left there (a picture drawn anew
+// half way picks up where the last one was); nothing once it has arrived
+const go = (m: Move, now: number, attr: string, from: string | number, to: string | number) =>
+  isMoving(m, now) && from !== to
+    ? `<animate attributeName="${attr}" values="${from};${to}" dur="${MOVE_S}s" begin="${(m.at - now).toFixed(2)}s" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines=".2 .8 .2 1"/>`
+    : ''
+
+const fillPx = (w: number, h: number, f: number) => Math.max(h, Math.round(f * w))
+const fillPath = (h: number, fw: number) => {
+  const r = h / 2
+  return `M${r} 0H${fw - r}A${r} ${r} 0 0 1 ${fw - r} ${h}H${r}A${r} ${r} 0 0 1 ${r} 0Z`
+}
+const shade = (id: string, [top, bottom]: readonly [string, string], more = ['', '']) =>
+  `<linearGradient id="${id}" x2="0" y2="1"><stop stop-color="${top}">${more[0]}</stop><stop offset="1" stop-color="${bottom}">${more[1]}</stop></linearGradient>`
+const track = (w: number, h: number) => `<defs>${shade('k', TRACK_FILL)}</defs>${pill(w, h, 'url(#k)')}`
+
+// A filled bar with its text inside: `over` on the fill (the stripes of a wait). The text light on the track, dark where
+// the fill runs under it, each only where its ground is (drawn over each other, the light one's anti-aliased edges
+// ringed the dark one in white): the fill, both clips and the light at the head move together.
+const filled = (w: number, h: number, m: Move, now: number, light: string, dark: string, over = '') => {
+  const [a, b] = [fillPx(w, h, m.from), fillPx(w, h, m.to)]
+  const [pa, pb] = [fillPath(h, a), fillPath(h, b)]
+  const out = `M0 0H${w}V${h}H0Z`
+  const [c0, c1] = [FILL[m.was], FILL[m.state]]
+  const e = Math.min(28, b / 2)
+  return bar(
+    w,
+    h,
+    track(w, h) +
+      `<defs>${shade('v', c1, [go(m, now, 'stop-color', c0[0], c1[0]), go(m, now, 'stop-color', c0[1], c1[1])])}` +
+      `<linearGradient id="e"><stop stop-color="#FFE9DC" stop-opacity="0"/><stop offset="1" stop-color="#FFE9DC" stop-opacity="0.2"/></linearGradient>` +
+      `<clipPath id="f"><path d="${pb}">${go(m, now, 'd', pa, pb)}</path></clipPath>` +
+      `<clipPath id="t"><path clip-rule="evenodd" d="${out}${pb}">${go(m, now, 'd', out + pa, out + pb)}</path></clipPath></defs>` +
+      `<g clip-path="url(#f)"><rect width="${w}" height="${h}" fill="url(#v)"/>${over}` +
+      (m.state === 'done' ? '' : `<rect x="${b - e}" width="${e}" height="${h}" fill="url(#e)">${go(m, now, 'x', a - e, b - e)}</rect>`) +
+      `<rect x="${h / 4}" y="0.5" width="${w - h / 2}" height="1" fill="#fff" fill-opacity="0.25"/>${dark}</g>` +
+      `<g clip-path="url(#t)">${light}</g>`,
+  )
+}
+// text centred in a bar: Segoe UI (the image sees system fonts only; the variable face drops the weight there), tabular
+// figures so the numbers do not jitter as they count. The baseline is set by hand: dominant-baseline is drawn low.
 const barText = (w: number, h: number, color: string, spans: string) =>
   `<text x="${w / 2}" y="${h / 2 + (h >= BAR_H ? 4.3 : 3.4)}" text-anchor="middle" fill="${color}" ` +
   `font-family="'Segoe UI',system-ui,sans-serif" font-size="${h >= BAR_H ? 12 : 9.5}" style="font-variant-numeric:tabular-nums">${spans}</text>`
-// each colour only where its ground is: the light text off the fill (fw px), the dark one on it (drawn over each
-// other, the light one's anti-aliased edges ringed the dark one in white)
-const split = (w: number, h: number, fw: number, light: string, dark: string) => {
-  const r = h / 2
-  const fill = fw > 0 ? `M${r} 0H${fw - r}A${r} ${r} 0 0 1 ${fw - r} ${h}H${r}A${r} ${r} 0 0 1 ${r} 0Z` : ''
-  return (
-    `<defs><clipPath id="f"><path d="${fill}"/></clipPath>` +
-    `<clipPath id="t"><path clip-rule="evenodd" d="M0 0H${w}V${h}H0Z${fill}"/></clipPath></defs>` +
-    `<g clip-path="url(#t)">${light}</g>` +
-    (fw > 0 ? `<g clip-path="url(#f)">${dark}</g>` : '')
-  )
+
+// A counted bar with its numbers inside; a job that has ended, its state's colour.
+export const svgCounted = (w: number, h: number, m: Move, pct: string, counts: string, now: number) => {
+  const text = (color: string, soft: number) =>
+    barText(w, h, color, `<tspan font-weight="700">${esc(pct)}</tspan>` + (counts ? `<tspan dx="10" font-weight="600" fill-opacity="${soft}">${esc(counts)}</tspan>` : ''))
+  if (m.to <= 0) return bar(w, h, track(w, h) + text('#ececec', 0.75))
+  return filled(w, h, m, now, text('#ececec', 0.75), text('#141414', 1))
 }
+// ended with no share known (failed, stopped): an empty track, tinted and rimmed in the state's colour
+const svgEmpty = (w: number, h: number, state: State) =>
+  bar(
+    w,
+    h,
+    track(w, h) +
+      `<defs><linearGradient id="n" x2="0" y2="1"><stop stop-color="${HEX[state]}" stop-opacity="0.2"/><stop offset="1" stop-color="${HEX[state]}" stop-opacity="0.08"/></linearGradient></defs>` +
+      `<rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" rx="${h / 2 - 0.5}" fill="url(#n)" stroke="${HEX[state]}" stroke-opacity="0.55"/>`,
+  )
 
 // An animation's start in the past, so it runs on the wall clock: a desktop draws each Svg as a new image whenever the
 // band is drawn again (every tick while a job counts), and an image's animation starts from its beginning; begun
 // `t mod dur` ago, the new image picks up where the old one was.
 const since = (t: number, dur: number) => `begin="-${(t % dur).toFixed(2)}s"`
 
-// A timer's bar, animated so a wait does not look stalled (SMIL in a plain image: no frame to reload and flash):
-// filled to f with stripes running through it, or without f a soft segment sweeping the track; "waiting" inside, so
-// it does not read as work counted. t: now, unix s.
-const svgWait = (w: number, h: number, f: number | undefined, t: number) => {
-  const c = HEX.run
-  const body =
-    f === undefined
-      ? `<defs><linearGradient id="g"><stop offset="0" stop-color="${c}" stop-opacity="0"/><stop offset="0.5" stop-color="${c}"/>` +
-        `<stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient></defs>${pill(w, h)}` +
-        `<rect width="80" height="${h}" fill="url(#g)"><animate attributeName="x" values="-80;${w};-80" dur="${(3 * w) / 160}s" ${since(t, (3 * w) / 160)} repeatCount="indefinite"/></rect>`
-      : `<defs><pattern id="s" width="${h}" height="${h}" patternUnits="userSpaceOnUse">` +
-        `<path d="M0 ${h}L${h / 2} 0H${h}L${h / 2} ${h}Z" fill="#fff" fill-opacity="0.2"/>` +
-        `<animateTransform attributeName="patternTransform" type="translate" from="0 0" to="${h} 0" dur="1s" ${since(t, 1)} repeatCount="indefinite"/></pattern></defs>` +
-        pill(w, h) +
-        pill(Math.max(h, Math.round(f * w)), h, c, ' fill-opacity="0.85"') +
-        pill(Math.max(h, Math.round(f * w)), h, 'url(#s)')
+// A timer's bar, animated so a wait does not look stalled (SMIL in a plain image: no frame to reload and flash): filled
+// with stripes running through it, or with no estimate (no move) a soft segment sweeping the track; "waiting" inside,
+// so it does not read as work counted. t: now, unix s.
+const svgWait = (w: number, h: number, m: Move | undefined, t: number) => {
   const label = (color: string, soft: number) =>
-    barText(w, h, color, `<tspan font-weight="600" fill-opacity="${soft}">${f === undefined ? 'waiting · no estimate' : 'waiting'}</tspan>`)
-  const fw = f === undefined ? 0 : Math.max(h, Math.round(f * w))
-  return bar(w, h, `<clipPath id="r">${pill(w, h)}</clipPath><g clip-path="url(#r)">${body}</g>` + split(w, h, fw, label('#ececec', 0.7), label('#141414', 0.9)))
+    barText(w, h, color, `<tspan font-weight="600" fill-opacity="${soft}">${m ? 'waiting' : 'waiting · no estimate'}</tspan>`)
+  if (!m) {
+    const c = FILL.run[1]
+    const dur = (3 * w) / 160
+    return bar(
+      w,
+      h,
+      track(w, h) +
+        `<defs><linearGradient id="g"><stop stop-color="${c}" stop-opacity="0"/><stop offset="0.5" stop-color="${c}" stop-opacity="0.85"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient>` +
+        `<clipPath id="r">${pill(w, h)}</clipPath></defs>` +
+        `<g clip-path="url(#r)"><rect width="120" height="${h}" fill="url(#g)"><animate attributeName="x" values="-120;${w};-120" dur="${dur}s" ${since(t, dur)} repeatCount="indefinite"/></rect></g>` +
+        label('#ececec', 0.85),
+    )
+  }
+  const stripes =
+    `<defs><pattern id="s" width="${h}" height="${h}" patternUnits="userSpaceOnUse"><path d="M0 ${h}L${h / 2} 0H${h}L${h / 2} ${h}Z" fill="#FFD2B0" fill-opacity="0.24"/>` +
+    `<animateTransform attributeName="patternTransform" type="translate" from="0 0" to="${h} 0" dur="2s" ${since(t, 2)} repeatCount="indefinite"/></pattern></defs>` +
+    `<rect width="${w}" height="${h}" fill="url(#s)"/>`
+  return filled(w, h, m, t, label('#ececec', 0.8), label('#141414', 1), stripes)
 }
 
 // A timer's ring: filled clockwise to f, or an arc spinning without f (SMIL).
@@ -900,6 +962,23 @@ const svgRing = (f: number | undefined, hex: string, t = 0) => {
       : `<circle ${arc} stroke="${hex}" stroke-dasharray="${(f * RING).toFixed(1)} ${RING}" transform="rotate(-90 7 7)"/>`
   return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><circle ${arc} stroke="#888" stroke-opacity="0.35"/>${fill}</svg>`
 }
+
+// A row's icon where no timer's ring turns: a counted job's ring filled to its share about a dot, a stalled one's about
+// a "!", then a tick, a cross, a square.
+const svgIcon = (state: State, f: number) => {
+  const draw = (d: string, width = 1.8) => `<path d="${d}" fill="none" stroke="${HEX[state]}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`
+  const mark = {
+    run: `<circle cx="7" cy="7" r="2" fill="${HEX.run}"/>`,
+    stale: draw('M7 4.6V7.4M7 9.3V9.4', 1.5),
+    done: draw('M2.8 7.5L5.7 10.3L11.2 4.2'),
+    fail: draw('M3.6 3.6L10.4 10.4M10.4 3.6L3.6 10.4'),
+    stop: `<rect x="3" y="3" width="8" height="8" rx="1.8" fill="${HEX.stop}"/>`,
+  }[state]
+  if (state === 'run' || state === 'stale') return svgRing(f, HEX[state]).replace('</svg>', `${mark}</svg>`)
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">${mark}</svg>`
+}
+const STATE_WORD = { run: 'running', stale: 'stalled', done: 'done', fail: 'failed', stop: 'stopped' } as const
+let isSettling = false // one more drawing is set for when a finished bar's move ends
 
 export const register: Register = on => {
   // a chat that ends takes its entry out of the store (the others would forget it after FORGET_S anyway)
@@ -1057,7 +1136,8 @@ export const register: Register = on => {
     const barW = Math.max(16, e.props.bodyColumns - ICON_W - nameW - tailW - 2 * 3 - (hasMore ? 3 : 0))
     const px = Math.floor(barW * CELL_PX) - 2
     const icon = (r: Row) => {
-      if (!r.isTimer || r.state !== 'run') return <Text color={COLOR[r.state]}>{ICON[r.state]}</Text>
+      if (!r.isTimer || r.state !== 'run')
+        return Svg ? <Svg source={svgIcon(r.state, r.f ?? 0)} alt={STATE_WORD[r.state]} width={14} height={14} /> : <Text color={COLOR[r.state]}>{ICON[r.state]}</Text>
       if (Svg) {
         const alt = r.f === undefined ? 'running' : `${Math.floor(r.f * 100)} %`
         return <Svg source={svgRing(r.f, HEX[r.state], drawnAt)} alt={alt} width={14} height={14} />
@@ -1066,21 +1146,34 @@ export const register: Register = on => {
       return <Text color={COLOR[r.state]}>{glyph}</Text>
     }
     // The bar: a running timer's animated wait, or a counted bar with its percent and counts inside it.
-    const middle = (r: Row) => {
+    const middle = (g: Group, r: Row) => {
       const barH = thin ? THIN_H : BAR_H // not 'h': that is the JSX factory
+      // no estimate counts as nothing yet, so its end fills the bar from the start
+      const at = r.f !== undefined || r.state === 'run' ? moveOf(keyOf(g, r), r.f ?? 0, r.state, drawnAt) : undefined
+      const m = r.f === undefined ? undefined : at
+      // a finished row is drawn no more: once it has arrived, a last time, standing still (the same picture put up again
+      // by the desktop would run its move again)
+      if (Svg && m && isOver(r) && isMoving(m, drawnAt) && !isSettling) {
+        isSettling = true
+        void $.clock.after(MOVE_S * 1000 + 100, () => {
+          isSettling = false
+          $.ui.invalidate('ui.render')
+        })
+      }
       if (r.isTimer && r.state === 'run') {
         const alt = r.f === undefined ? 'waiting' : `${Math.floor(r.f * 100)} % of the wait`
-        if (Svg) return <Svg source={svgWait(px, barH, r.f, drawnAt)} alt={alt} width={px} height={barH + 2 * padOf(barH)} />
+        if (Svg) return <Svg source={svgWait(px, barH, m, drawnAt)} alt={alt} width={px} height={barH + 2 * padOf(barH)} />
         if (r.f !== undefined) return <Text color={COLOR.run} dimColor>{'━'.repeat(Math.floor(r.f * barW)).padEnd(barW, '─')}</Text>
         return <Text color="subtle">{'┄'.repeat(barW)}</Text>
       }
       const f = r.f
-      if (f === undefined) return <Text>{''}</Text>
+      if (f === undefined || !m)
+        return Svg ? <Svg source={svgEmpty(px, barH, r.state)} alt={`${STATE_WORD[r.state]}, no count`} width={px} height={barH + 2 * padOf(barH)} /> : <Text>{''}</Text>
       const pct = `${Math.floor(f * 100)} %`
       const counts = r.isTimer ? '' : r.counts
       if (Svg) {
         const label = r.isTimer ? '' : pct // a finished timer: a plain full bar
-        return <Svg source={svgCounted(px, barH, f, r.state, label, counts)} alt={[pct, counts].filter(Boolean).join('  ')} width={px} height={barH + 2 * padOf(barH)} />
+        return <Svg source={svgCounted(px, barH, m, label, counts, drawnAt)} alt={[pct, counts].filter(Boolean).join('  ')} width={px} height={barH + 2 * padOf(barH)} />
       }
       const textW = r.isTimer ? 0 : pct.length + (counts ? counts.length + 2 : 0) + 2 // a space each side
       const label = (
@@ -1160,7 +1253,7 @@ export const register: Register = on => {
               </Button>
             </Box>
           ) : (
-            middle(r)
+            middle(g, r)
           )}
           {(r.spent || r.info) && !(g.isSelf && asking === r.id) && !(scene === 'spent' && r.id === shownSpent) ? (
             <Box {...lifted}>
