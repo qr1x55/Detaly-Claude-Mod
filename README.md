@@ -135,7 +135,7 @@ On the tab row, **ⓘ Info** (left of Minimize) shows the same figures and detai
 
 - Claude Code **2.1.286 or newer** with mods (function hooks). In the desktop app: a *local* Code tab session (not
   WSL, not cloud); `/status` shows the version.
-- **Tested on Windows 11** only: the Claude desktop app's Code tab with its bundled Claude Code 2.1.295 to 2.1.308, at 100 %
+- **Tested on Windows 11** only: the Claude desktop app's Code tab with its bundled Claude Code 2.1.295 to 2.1.354, at 100 %
   zoom. The code is meant to be cross-platform (`USERPROFILE` or `HOME`) and has a terminal fallback for every
   picture, but macOS, Linux and the terminal are untried; reports welcome. `bin/progress_tail.ps1` needs PowerShell
   (`pwsh` on macOS / Linux).
@@ -227,9 +227,8 @@ entry quiet for a minute is a closed chat, and after an hour it is removed.
   rows, or 9 thin ones), and a desktop scrolls a taller band itself before a mod can keep its tabs in place
   ([anthropics/claude-code#99449](https://github.com/anthropics/claude-code/issues/99449)), so rows past the room come
   in pages and the wheel over the band scrolls the chat.
-- **Split view shows the band in the left window only.** With two chats side by side, the desktop asks only the left
-  one to draw a band above its prompt; the right one gets none, jobs or not. The left band's All tab shows both
-  chats' jobs.
+- **Split view** shows a band in every window, each chat its own (seen with app 19.39161, December 2026). Apps of
+  October 2026 drew it in the left window only.
 - Background tasks are kept in the session's state, so an update of the mod keeps them. Tasks started before the mod
   was loaded at all show up at the chat's next turn end, with a count from then (`≥ 0:02`); a clock time in their
   description (`at ~18:10`) still gives the exact countdown.
