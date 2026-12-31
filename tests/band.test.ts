@@ -663,6 +663,39 @@ test("a stop's mark among the new messages alone ends a shell launched long befo
   expect((await ui.find({ key: 'bg-m1' }))?.text).toContain('stopped after 0:30')
 })
 
+test('a subagent stopped between turns, waiting for its shell, ends it: at the stop, or by its state', async ($, on) => {
+  const { clock, agentTalks, transcript } = world(on, () => ({}))
+  let n = 0
+  on('tool.call', ($, e) =>
+    (e.tool === 'TaskStop'
+      ? { result: {}, text: 'Successfully stopped task' }
+      : { result: {}, text: `Command running in background with ID: w${++n}.` }) as never)
+  on('turn.complete', () => ({ text: '' }) as never)
+  const states: Record<string, string> = { ag1: 'waiting', ag2: 'waiting', ag3: 'waiting', ag4: 'completed' }
+  on('agent.list', () => ({ value: Object.entries(states).map(([id, status]) => ({ id, status, description: '', type: 'x' })) }) as never)
+  await $.session.start({ cwd: 'C:/', surface: 'desktop', isInteractive: true })
+  for (const [i, a] of ['ag1', 'ag2', 'ag3', 'ag4'].entries()) {
+    await $.tool.call({ tool: 'Bash', command: 'p', description: `Wait ${a}`, run_in_background: true, agentId: a } as never)
+    agentTalks[a] = [...launchRow(`w${i + 1}`, `Wait ${a}`), { role: 'assistant', content: [{ type: 'text', text: 'done' }] }]
+  }
+  await clock.advance(30_000)
+  await $.tool.call({ tool: 'TaskStop', task_id: 'ag1' } as never) // seen as it happens
+  states.ag2 = 'killed' // from the app's own list
+  // stopped once, resumed since: its shell is live
+  transcript.push(
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'u-s', name: 'TaskStop', input: { task_id: 'ag3' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u-s', content: 'Successfully stopped task: ag3' }] },
+  )
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await clock.advance(2000)
+  expect((await ui.find({ key: 'bg-w1' }))?.text).toContain('stopped after 0:30')
+  await $.turn.complete({ turnId: 't', answer: '', durationMs: 1, isAborted: false } as never)
+  await clock.advance(2000)
+  expect((await ui.find({ key: 'bg-w2' }))?.text).toContain('stopped after')
+  expect((await ui.find({ key: 'bg-w3' }))?.text).toContain('<1 min')
+  expect((await ui.find({ key: 'bg-w4' }))?.text).toContain('<1 min') // completed, its shell runs on
+})
+
 test('a stop that finds no such task ends its row', async ($, on) => {
   const { clock } = world(on, () => ({}))
   on('tool.call', ($, e) =>

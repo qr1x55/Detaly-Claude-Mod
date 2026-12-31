@@ -187,8 +187,9 @@ const textOf = (c: unknown): string =>
 // A subagent's shells end in its own conversation (its notifications are delivered there), read by its id; one whose
 // conversation can no longer be read (the agent is gone) leaves its shells nothing to say they run: they end.
 // A stopped subagent takes its shells with it, and nobody is told of their ends: the mark the stop leaves in its
-// conversation ends the ones launched before it (it may be resumed, and launch more). One that merely completed does
-// not: its shells run on, and wake it.
+// conversation ends the ones launched before it (it may be resumed, and launch more). One stopped between turns, waiting
+// for its shells, gets no mark: the engine's list of agents says it is killed, or the main conversation that it was
+// stopped. One that merely completed does not end them: its shells run on, and wake it.
 // `isAsked` (⟳ Refresh): the session's other agents are read as well when a running shell is nobody's, and one no
 // conversation launched ends too, so one followed before the mod knew whose it was cannot hang; not done unasked,
 // since a compaction takes the launch of a shell that still runs. `isNew`: after a turn, the new messages alone.
@@ -212,17 +213,22 @@ async function reconcile($: EngineInterface, isAsked = false, isNew = false) {
   const agents = new Set(running.flatMap(([, t]) => (t.agentId ? [t.agentId] : [])))
   if (isAsked && running.some(([id, t]) => !t.agentId && !launches.has(id))) for (const a of await $.agent.list().catch(() => [])) agents.add(a.id)
   for (const agentId of agents) await readLoop(agentId)
+  const states = new Map(agents.size ? (await $.agent.list().catch(() => [])).map(a => [a.id, a.status] as const) : [])
+  const isStopped = (agentId: string | undefined) => {
+    const s = agentId && states.get(agentId)
+    return s === 'killed' || (!!agentId && /^(killed|stopped)$/.test(ends.get(agentId) ?? '') && /^(completed|failed)$/.test(s ?? ''))
+  }
   const now = (await $.clock.now()) / 1000
   let isChanged = false
   for (const [id, l] of launches)
-    if (!ends.has(id) && !bg.has(id) && !gone.has(`bg-${id}`)) {
+    if (!ends.has(id) && !isStopped(l.agentId) && !bg.has(id) && !gone.has(`bg-${id}`)) {
       bg.set(id, trackOf(now, l.title, { isLate: true, output: l.output, ...(l.agentId ? { agentId: l.agentId } : {}) }))
       isChanged = true
     }
   for (const [id, t] of bg) {
     if (t.endedAt !== undefined) continue
     const isBlind = (!isPart && (t.isLate || isAsked) && !launches.has(id)) || (t.agentId !== undefined && goneAgents.has(t.agentId))
-    const status = ends.get(id) ?? (isBlind ? 'ended' : undefined)
+    const status = ends.get(id) ?? (isStopped(t.agentId) ? 'killed' : isBlind ? 'ended' : undefined)
     if (status) {
       // a killed one is found out late: its output was last written as it died
       const diedAt = status === 'killed' && t.output ? (await $.fs.stat(t.output).catch(() => undefined))?.mtimeMs : undefined
@@ -1066,14 +1072,17 @@ export const register: Register = on => {
     return ran
   })
 
-  // A stopped shell sends no notification: its end is the stop.
+  // A stopped shell sends no notification: its end is the stop. A stopped subagent's shells end with it.
   on('tool.call', { tool: ['TaskStop', 'KillShell'] }, async ($, e, next) => {
     const ran = await next(e)
-    const t = bg.get(String((e as { task_id?: unknown; shell_id?: unknown }).task_id ?? (e as { shell_id?: unknown }).shell_id))
+    const id = String((e as { task_id?: unknown; shell_id?: unknown }).task_id ?? (e as { shell_id?: unknown }).shell_id)
+    const t = bg.get(id)
     const isGone = !('deny' in ran) && ran.isError && NO_TASK.test(ran.text ?? '') // it ended unseen
-    if (t && t.endedAt === undefined && !('deny' in ran) && (!ran.isError || isGone)) {
-      Object.assign(t, { endedAt: (await $.clock.now()) / 1000, status: isGone ? 'ended' : 'stopped' })
-      await save($)
+    if (!('deny' in ran) && (!ran.isError || isGone)) {
+      const over = (t ? [t] : ran.isError ? [] : [...bg.values()].filter(b => b.agentId === id)).filter(b => b.endedAt === undefined)
+      const endedAt = (await $.clock.now()) / 1000
+      for (const b of over) Object.assign(b, { endedAt, status: isGone ? 'ended' : 'stopped' })
+      if (over.length) await save($)
     }
     return ran
   })
