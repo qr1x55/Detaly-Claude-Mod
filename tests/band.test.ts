@@ -601,6 +601,7 @@ test('a stopped subagent takes its shells with it, not the ones it launches once
     return { result: {} as never, text: `Command running in background with ID: k${n}. Output is being written to: C:\\T\\tasks\\k${n}.output` }
   })
   on('fs.stat', () => ({ value: { kind: 'file', size: 0, mtimeMs: (T0 + 60) * 1000, isLink: false } }) as never) // last written as they died
+  on('agent.list', () => ({ value: [{ id: 'ag1', status: 'running' }, { id: 'ag2', status: 'waiting' }] }) as never)
   on('turn.complete', () => ({ text: '' }) as never)
   const launch = (agentId: string, description: string) => $.tool.call({ tool: 'Bash', command: 'p', description, run_in_background: true, agentId } as never)
   const over = (agentId?: string) => $.turn.complete({ turnId: 't', answer: '', durationMs: 1, isAborted: false, ...(agentId ? { agentId } : {}) } as never)
@@ -664,7 +665,7 @@ test("a stop's mark among the new messages alone ends a shell launched long befo
 })
 
 test('a subagent stopped between turns, waiting for its shell, ends it: at the stop, or by its state', async ($, on) => {
-  const { clock, agentTalks, transcript } = world(on, () => ({}))
+  const { clock, agentTalks } = world(on, () => ({}))
   let n = 0
   on('tool.call', ($, e) =>
     (e.tool === 'TaskStop'
@@ -681,18 +682,17 @@ test('a subagent stopped between turns, waiting for its shell, ends it: at the s
   await clock.advance(30_000)
   await $.tool.call({ tool: 'TaskStop', task_id: 'ag1' } as never) // seen as it happens
   states.ag2 = 'killed' // from the app's own list
-  // stopped once, resumed since: its shell is live
-  transcript.push(
-    { role: 'assistant', content: [{ type: 'tool_use', id: 'u-s', name: 'TaskStop', input: { task_id: 'ag3' } }] },
-    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u-s', content: 'Successfully stopped task: ag3' }] },
-  )
+  delete states.ag3 // stopped a while ago: the engine has dropped it
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   await clock.advance(2000)
   expect((await ui.find({ key: 'bg-w1' }))?.text).toContain('stopped after 0:30')
   await $.turn.complete({ turnId: 't', answer: '', durationMs: 1, isAborted: false } as never)
   await clock.advance(2000)
   expect((await ui.find({ key: 'bg-w2' }))?.text).toContain('stopped after')
-  expect((await ui.find({ key: 'bg-w3' }))?.text).toContain('<1 min')
+  expect((await ui.find({ key: 'bg-w3' }))?.text).toContain('<1 min') // not listed: a workflow's agent never is
+  await ui.press({ key: 'refresh:s1' })
+  await clock.advance(2000)
+  expect(await ui.find({ key: 'bg-w3' })).toBeUndefined() // ended, and Refresh takes the finished rows
   expect((await ui.find({ key: 'bg-w4' }))?.text).toContain('<1 min') // completed, its shell runs on
 })
 

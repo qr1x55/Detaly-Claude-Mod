@@ -188,8 +188,9 @@ const textOf = (c: unknown): string =>
 // conversation can no longer be read (the agent is gone) leaves its shells nothing to say they run: they end.
 // A stopped subagent takes its shells with it, and nobody is told of their ends: the mark the stop leaves in its
 // conversation ends the ones launched before it (it may be resumed, and launch more). One stopped between turns, waiting
-// for its shells, gets no mark: the engine's list of agents says it is killed, or the main conversation that it was
-// stopped. One that merely completed does not end them: its shells run on, and wake it.
+// for its shells, gets no mark: the engine's list of agents says it is killed, and soon no longer holds it (one whose
+// shells run stays there as waiting, even done with its turn). A workflow's agents are never listed, so an agent's
+// absence counts at a load and at ⟳ Refresh alone, not after each turn.
 // `isAsked` (⟳ Refresh): the session's other agents are read as well when a running shell is nobody's, and one no
 // conversation launched ends too, so one followed before the mod knew whose it was cannot hang; not done unasked,
 // since a compaction takes the launch of a shell that still runs. `isNew`: after a turn, the new messages alone.
@@ -213,10 +214,11 @@ async function reconcile($: EngineInterface, isAsked = false, isNew = false) {
   const agents = new Set(running.flatMap(([, t]) => (t.agentId ? [t.agentId] : [])))
   if (isAsked && running.some(([id, t]) => !t.agentId && !launches.has(id))) for (const a of await $.agent.list().catch(() => [])) agents.add(a.id)
   for (const agentId of agents) await readLoop(agentId)
-  const states = new Map(agents.size ? (await $.agent.list().catch(() => [])).map(a => [a.id, a.status] as const) : [])
+  const listed = agents.size ? await $.agent.list().catch(() => undefined) : undefined
   const isStopped = (agentId: string | undefined) => {
-    const s = agentId && states.get(agentId)
-    return s === 'killed' || (!!agentId && /^(killed|stopped)$/.test(ends.get(agentId) ?? '') && /^(completed|failed)$/.test(s ?? ''))
+    if (!agentId || !listed) return false
+    const a = listed.find(a => a.id === agentId)
+    return a ? a.status === 'killed' : !isNew
   }
   const now = (await $.clock.now()) / 1000
   let isChanged = false
