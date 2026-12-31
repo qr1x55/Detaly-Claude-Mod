@@ -65,7 +65,7 @@ function world(
   on('session.messages', ($, e) => ({
     value: (e as { as?: string }).as === 'api' && reads.push(e as { last?: number })
       ? (e as { agentId?: string }).agentId
-        ? (agentTalks[(e as { agentId: string }).agentId] ?? { deny: 'no such agent' })
+        ? (agentTalks[(e as { agentId: string }).agentId]?.slice(-((e as { last?: number }).last ?? 1e9)) ?? { deny: 'no such agent' })
         : transcript
       : [
           { role: 'user', text: 'You are operating in a git worktree.', toolUses: [] }, // the engine's own row
@@ -591,6 +591,91 @@ test("a subagent's shell ends by its conversation; one whose agent is gone ends 
   await clock.advance(2000)
   expect((await ui.find({ key: 'bg-s1' }))?.text).toContain('done in 0:30')
   expect((await ui.find({ key: 'bg-s2' }))?.text).toContain('ended after')
+})
+
+test('a stopped subagent takes its shells with it, not the ones it launches once resumed; a completed one leaves them', async ($, on) => {
+  const { clock, agentTalks, transcript } = world(on, () => ({}))
+  let n = 0
+  on('tool.call', () => {
+    n += 1
+    return { result: {} as never, text: `Command running in background with ID: k${n}. Output is being written to: C:\\T\\tasks\\k${n}.output` }
+  })
+  on('fs.stat', () => ({ value: { kind: 'file', size: 0, mtimeMs: (T0 + 60) * 1000, isLink: false } }) as never) // last written as they died
+  on('turn.complete', () => ({ text: '' }) as never)
+  const launch = (agentId: string, description: string) => $.tool.call({ tool: 'Bash', command: 'p', description, run_in_background: true, agentId } as never)
+  const over = (agentId?: string) => $.turn.complete({ turnId: 't', answer: '', durationMs: 1, isAborted: false, ...(agentId ? { agentId } : {}) } as never)
+  await $.session.start({ cwd: 'C:/', surface: 'desktop', isInteractive: true })
+  await launch('ag1', 'Walk the houses')
+  await launch('ag2', 'Bake the other house')
+  agentTalks.ag1 = [...launchRow('k1', 'Walk the houses')]
+  agentTalks.ag2 = [...launchRow('k2', 'Bake the other house')]
+  await clock.advance(60_000)
+  // ag1 is stopped (the mark), resumed, and launches another; ag2 completes, its shell runs on
+  agentTalks.ag1.push(
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u-x', is_error: true, content: '[Tool call not completed: your task was stopped.]' }, { type: 'text', text: '[Request interrupted by user for tool use]' }] },
+    { role: 'user', content: [{ type: 'text', text: 'Go on where you were stopped' }] },
+  )
+  transcript.push({ role: 'user', content: [{ type: 'text', text: '<task-notification><task-id>ag1</task-id><status>killed</status></task-notification><task-notification><task-id>ag2</task-id><status>completed</status></task-notification>' }] })
+  await launch('ag1', 'Walk again')
+  agentTalks.ag1.push(...launchRow('k3', 'Walk again'))
+  await launch('ag1', 'Not in the conversation yet')
+  await clock.advance(40_000)
+  await over()
+  await clock.advance(2000)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ key: 'bg-k1' }))?.text).toContain('stopped after 1:00') // when it died, not when it was found out
+  expect((await ui.find({ key: 'bg-k2' }))?.text).toContain('2 min')
+  expect((await ui.find({ key: 'bg-k3' }))?.text).toContain('<1 min')
+  expect((await ui.find({ key: 'bg-k4' }))?.text).toContain('<1 min')
+  // the same once read whole again (⟳ Refresh)
+  await ui.press({ key: 'refresh:s1' })
+  await clock.advance(2000)
+  expect(await ui.find({ key: 'bg-k1' })).toBeUndefined()
+  expect((await ui.find({ key: 'bg-k3' }))?.text).toContain('<1 min')
+})
+
+test("a stop's mark among the new messages alone ends a shell launched long before them", async ($, on) => {
+  const { clock, agentTalks, reads } = world(on, () => ({}))
+  on('tool.call', () => ({ result: {} as never, text: 'Command running in background with ID: m1.' }))
+  on('turn.complete', () => ({ text: '' }) as never)
+  on('turn.step', async function* ($, e) {
+    yield { kind: 'text' as const, index: 0, text: '.' }
+    return { turnId: e.turnId, index: e.index, answer: '.', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  const turn = async (messageCount: number) => {
+    for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount, agentId: 'ag1' } as never));
+    await $.turn.complete({ turnId: 't', answer: '', durationMs: 1, isAborted: false } as never)
+    await clock.settle()
+  }
+  await $.session.start({ cwd: 'C:/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'p', description: 'Bake', run_in_background: true, agentId: 'ag1' } as never)
+  const say = (text: string) => ({ role: 'user', content: [{ type: 'text', text }] })
+  agentTalks.ag1 = [...launchRow('m1', 'Bake'), ...Array.from({ length: 40 }, () => say('.'))]
+  await turn(42)
+  await clock.advance(30_000)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ key: 'bg-m1' }))?.text).toContain('<1 min')
+  reads.length = 0
+  agentTalks.ag1.push(say('[Request interrupted by user]'))
+  await turn(43)
+  await clock.advance(2000)
+  expect(reads.filter(r => r.agentId).map(r => r.last)).toEqual([23, undefined]) // the new ones, then whole for the mark
+  expect((await ui.find({ key: 'bg-m1' }))?.text).toContain('stopped after 0:30')
+})
+
+test('a stop that finds no such task ends its row', async ($, on) => {
+  const { clock } = world(on, () => ({}))
+  on('tool.call', ($, e) =>
+    (e.tool === 'TaskStop'
+      ? { result: {}, isError: true, text: '<tool_use_error>No task found with ID: n1</tool_use_error>' }
+      : { result: {}, text: 'Command running in background with ID: n1.' }) as never)
+  await $.session.start({ cwd: 'C:/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'x', description: 'Bake', run_in_background: true })
+  await clock.advance(30_000)
+  await $.tool.call({ tool: 'TaskStop', task_id: 'n1' } as never)
+  await clock.advance(2000)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ key: 'bg-n1' }))?.text).toContain('ended after 0:30')
 })
 
 test('the conversation is read only for a running shell, and after a turn its new messages alone', async ($, on) => {
