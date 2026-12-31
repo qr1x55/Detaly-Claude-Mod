@@ -236,6 +236,9 @@ async function reconcile($: EngineInterface, isAsked = false, isNew = false) {
 // holds the mark of a stopped subagent.
 type Launch = { title: string; output?: string; agentId?: string }
 const NO_TASK = /No task found/ // a stop's answer for a shell that no longer runs
+// The mark of a stopped subagent, as the engine words it for the model: a stop by the person, one by the engine or a
+// TaskStop (the transcript file says "Request interrupted by user" there too), and the session's own end.
+const CUT = /^\[(?:Request interrupted by user|This turn ended before it finished|Request interrupted: the session ended)/m
 function scan(msgs: { role?: string; content: { type: string; [k: string]: unknown }[] }[], launches: Map<string, Launch>, ends: Map<string, string>, loop: string) {
   const its: string[] = [] // launched so far
   let killed: string[] | undefined // of them, by the time of the last stop
@@ -263,7 +266,7 @@ function scan(msgs: { role?: string; content: { type: string; [k: string]: unkno
         const stopped = stopping.get(use)
         if (stopped && b.is_error !== true) ends.set(stopped, 'stopped')
         else if (stopped && NO_TASK.test(text) && !ends.has(stopped)) ends.set(stopped, 'ended')
-      } else if (loop && m.role === 'user' && /^\[Request interrupted by user/m.test(text)) killed = [...its]
+      } else if (loop && m.role === 'user' && CUT.test(text)) killed = [...its]
       for (const [id, status] of endsIn(text)) ends.set(id, status)
     }
   }

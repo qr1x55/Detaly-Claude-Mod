@@ -612,7 +612,7 @@ test('a stopped subagent takes its shells with it, not the ones it launches once
   await clock.advance(60_000)
   // ag1 is stopped (the mark), resumed, and launches another; ag2 completes, its shell runs on
   agentTalks.ag1.push(
-    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u-x', is_error: true, content: '[Tool call not completed: your task was stopped.]' }, { type: 'text', text: '[Request interrupted by user for tool use]' }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u-x', is_error: true, content: '[Tool call not completed: your task was stopped.]' }, { type: 'text', text: '[This turn ended before it finished.]' }] },
     { role: 'user', content: [{ type: 'text', text: 'Go on where you were stopped' }] },
   )
   transcript.push({ role: 'user', content: [{ type: 'text', text: '<task-notification><task-id>ag1</task-id><status>killed</status></task-notification><task-notification><task-id>ag2</task-id><status>completed</status></task-notification>' }] })
